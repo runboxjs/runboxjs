@@ -799,7 +799,7 @@ fn pm_install(
     #[cfg(not(target_arch = "wasm32"))]
     let mut failed: Vec<&str> = vec![];
     #[cfg(target_arch = "wasm32")]
-    let failed: Vec<&str> = vec![];
+    let _failed: Vec<&str> = vec![];
 
     if let Some(pkg) = &pkg {
         write_lock(vfs, pm_name, pkg)?;

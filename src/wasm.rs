@@ -47,7 +47,7 @@ impl RunboxInstance {
 
     /// Ejecuta un comando. Retorna JSON: { stdout, stderr, exit_code, cwd }
     pub fn exec(&mut self, line: &str) -> String {
-        use crate::shell::{ListOp, Redirect, expand_glob, parse_command_list};
+        use crate::shell::{ListOp, expand_glob, parse_command_list};
 
         let all_vfs_files = self.vfs.all_file_paths();
 
