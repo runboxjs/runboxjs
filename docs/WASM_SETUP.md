@@ -5,11 +5,11 @@ RunboxJS now ships in a format that works with Vite without extra WASM plugins.
 ## Default Setup (no extra config)
 
 ```bash
-npm install runboxjs
+npm install @runboxjs/runboxjs
 ```
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 
 await init();
 const runbox = new RunboxInstance();

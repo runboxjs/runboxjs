@@ -11,7 +11,7 @@ La Terminal API de RunBox proporciona una interfaz de línea de comandos complet
 ### Uso en JavaScript/TypeScript (WASM)
 
 ```typescript
-import init, { TerminalSession } from 'runboxjs';
+import init, { TerminalSession } from '@runboxjs/runboxjs';
 
 // Inicializar WASM
 await init();
@@ -329,7 +329,7 @@ interface SessionState {
 ### Ejemplo Avanzado
 
 ```typescript
-import { TerminalSession } from 'runboxjs';
+import { TerminalSession } from '@runboxjs/runboxjs';
 
 const terminal = new TerminalSession();
 
@@ -372,7 +372,7 @@ console.log('Command history:', state.history);
 ```typescript
 import { Terminal as XTerm } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
-import { TerminalSession } from 'runboxjs';
+import { TerminalSession } from '@runboxjs/runboxjs';
 
 // Crear terminal visual
 const xterm = new XTerm({

@@ -485,6 +485,54 @@ fn eval_js(source: &str) -> JsOutput {
         __assert_polyfill.deepStrictEqual = __assert_polyfill.strictEqual;
         const __querystring_polyfill = { parse: function(s) { var o = {}; (s || '').split('&').forEach(function(p) { var kv = p.split('='); o[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || ''); }); return o; }, stringify: function(o) { return Object.entries(o || {}).map(function(kv) { return encodeURIComponent(kv[0]) + '=' + encodeURIComponent(kv[1]); }).join('&'); } };
 
+        function __runbox_render_to_string(node) {
+            if (node == null || node === false || node === true) return '';
+            if (typeof node === 'string' || typeof node === 'number') {
+                return String(node)
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .replace(/>/g, '&gt;');
+            }
+            if (Array.isArray(node)) return node.map(__runbox_render_to_string).join('');
+            if (typeof node !== 'object') return '';
+
+            const type = node.type;
+            const props = node.props || {};
+            const children = node.children !== undefined ? node.children : props.children;
+
+            if (typeof type === 'function') {
+                const isClass = type.prototype && typeof type.prototype.render === 'function';
+                const next = isClass
+                    ? new type(Object.assign({}, props, { children: children })).render()
+                    : type(Object.assign({}, props, { children: children }));
+                return __runbox_render_to_string(next);
+            }
+            if (type === 'Fragment' || type === Symbol.for('react.fragment')) {
+                return __runbox_render_to_string(children);
+            }
+            if (typeof type !== 'string') return __runbox_render_to_string(children);
+
+            const skip = { children: 1, key: 1, ref: 1 };
+            const noPx = { opacity: 1, zIndex: 1, fontWeight: 1, lineHeight: 1, flex: 1, flexGrow: 1, flexShrink: 1 };
+            const attrs = Object.keys(props).filter((k) => !skip[k] && props[k] != null && typeof props[k] !== 'function').map((k) => {
+                const name = k === 'className' ? 'class' : k === 'htmlFor' ? 'for' : k.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+                let val = props[k];
+                if (k === 'style' && val && typeof val === 'object') {
+                    val = Object.keys(val).map((sk) => {
+                        const css = sk.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+                        const v = val[sk];
+                        const unit = typeof v === 'number' && v !== 0 && !noPx[sk] ? 'px' : '';
+                        return css + ':' + v + unit;
+                    }).join(';');
+                }
+                return name + '="' + String(val).replace(/"/g, '&quot;') + '"';
+            }).join(' ');
+            const voids = { area:1,base:1,br:1,col:1,embed:1,hr:1,img:1,input:1,link:1,meta:1,param:1,source:1,track:1,wbr:1 };
+            const open = '<' + type + (attrs ? ' ' + attrs : '') + '>';
+            if (voids[type]) return open;
+            return open + __runbox_render_to_string(children) + '</' + type + '>';
+        }
+
         const require = (mod) => {
             // Strip node: prefix
             const cleanMod = mod.startsWith('node:') ? mod.substring(5) : mod;
@@ -565,6 +613,7 @@ fn eval_js(source: &str) -> JsOutput {
             }
             if (cleanMod === 'react-dom' || cleanMod === 'react-dom/client') {
                 if (globalThis.__runbox_reactdom) return globalThis.__runbox_reactdom;
+                try { return __vfs_require(cleanMod); } catch(e) {}
                 // Stub funcional de ReactDOM
                 if (!globalThis.__runbox_reactdom_stub) {
                     globalThis.__runbox_reactdom_stub = {
@@ -583,10 +632,12 @@ fn eval_js(source: &str) -> JsOutput {
             }
             if (cleanMod === 'react-dom/server') {
                 if (globalThis.__runbox_reactdom_server) return globalThis.__runbox_reactdom_server;
+                try { return __vfs_require('react-dom/server'); } catch(e) {}
                 if (!globalThis.__runbox_reactdom_server_stub) {
+                    const renderToString = (node) => __runbox_render_to_string(node);
                     globalThis.__runbox_reactdom_server_stub = {
-                        renderToString: () => '',
-                        renderToStaticMarkup: () => '',
+                        renderToString,
+                        renderToStaticMarkup: renderToString,
                         renderToNodeStream: () => ({ pipe: () => {} }),
                         renderToStaticNodeStream: () => ({ pipe: () => {} }),
                         renderToPipeableStream: (el, opts) => { if (opts && opts.onShellReady) opts.onShellReady(); return { pipe: () => {} }; },

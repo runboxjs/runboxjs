@@ -92,7 +92,7 @@ RunBox is a **WebAssembly sandbox runtime** for executing project workflows in t
 ### WASM (Browser)
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 
 // Step 1: Initialize WASM module (REQUIRED before anything else)
 await init();

@@ -275,7 +275,7 @@ npm link ../runbox/pkg
 3. Import and use `RunboxInstance`:
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 await init();
 const runbox = new RunboxInstance();
 ```
@@ -403,7 +403,7 @@ fn tool_your_tool(&mut self, args: &Value) -> ToolCallResult {
 
 ### Prerequisites
 
-- npm account with publish access to `runboxjs`
+- npm account with publish access to `@runboxjs/runboxjs`
 - `npm login` completed
 
 ### Steps

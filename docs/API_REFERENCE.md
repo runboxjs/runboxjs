@@ -61,7 +61,7 @@ Complete reference for all `RunboxInstance` methods exposed via WebAssembly.
 Before using any `RunboxInstance` method, you must initialize the WASM module:
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 
 await init();
 const runbox = new RunboxInstance();

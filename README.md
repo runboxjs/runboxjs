@@ -1,14 +1,14 @@
 # RunboxJS
 
-[![npm](https://img.shields.io/npm/v/runboxjs)](https://www.npmjs.com/package/runboxjs)
+[![npm](https://img.shields.io/npm/v/@runboxjs/runboxjs)](https://www.npmjs.com/package/@runboxjs/runboxjs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Rust Edition](https://img.shields.io/badge/Rust-2024-orange)](https://www.rust-lang.org/)
 
 **RunboxJS** is a WebAssembly sandbox runtime that executes project workflows directly in the browser. It provides a complete development environment simulation including a virtual filesystem, multi-runtime command execution (Bun/Node/npm/pnpm/Yarn/Git/Python/pip), terminal I/O streams, hot reload signaling, a DOM inspector bridge, an MCP (Model Context Protocol) server, and AI tool dispatch for assistant orchestration.
 
-- **npm package:** [`runboxjs`](https://www.npmjs.com/package/runboxjs)
+- **npm package:** [`@runboxjs/runboxjs`](https://www.npmjs.com/package/@runboxjs/runboxjs)
 - **Rust crate source:** `runbox`
-- **Current version:** `1.1.2`
+- **Current version:** `1.2.0`
 
 ---
 
@@ -54,15 +54,15 @@ RunboxJS was designed to bring a full development sandbox experience into the br
 ## Installation
 
 ```bash
-npm install runboxjs
+npm install @runboxjs/runboxjs
 ```
 
 Or with other package managers:
 
 ```bash
-pnpm add runboxjs
-yarn add runboxjs
-bun add runboxjs
+pnpm add @runboxjs/runboxjs
+yarn add @runboxjs/runboxjs
+bun add @runboxjs/runboxjs
 ```
 
 ---
@@ -70,7 +70,7 @@ bun add runboxjs
 ## Quick Start
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 
 // Initialize the WASM module (must be awaited before any API calls)
 await init();
@@ -117,14 +117,14 @@ async function npmInstall(runbox) {
 
 ## Vite Integration
 
-`runboxjs` is built with `wasm-pack --target web`, so Vite can bundle it directly with zero extra configuration:
+`@runboxjs/runboxjs` is built with `wasm-pack --target web`, so Vite can bundle it directly with zero extra configuration:
 
 ```bash
-npm install runboxjs
+npm install @runboxjs/runboxjs
 ```
 
 ```ts
-import init, { RunboxInstance } from 'runboxjs';
+import init, { RunboxInstance } from '@runboxjs/runboxjs';
 ```
 
 No `vite-plugin-wasm` is required for standard client-side Vite apps. See [WASM_SETUP.md](./WASM_SETUP.md) for edge cases and troubleshooting.
@@ -332,7 +332,7 @@ crate-type = ["cdylib", "rlib"]
 
 ### Vite WASM import errors
 
-RunboxJS no longer requires `vite-plugin-wasm`. If you hit a WASM error, clear caches and ensure your app imports `runboxjs` from the published package entry.
+RunboxJS no longer requires `vite-plugin-wasm`. If you hit a WASM error, clear caches and ensure your app imports `@runboxjs/runboxjs` from the published package entry.
 
 ### Missing module after package install
 

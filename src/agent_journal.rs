@@ -5,6 +5,7 @@
 /// entienda el historial de intenciones, no solo el historial de cambios.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Source id fijo para export ctx-history-jsonl-v1.
@@ -35,10 +36,17 @@ pub struct JournalEntry {
 
 /// Unix epoch millis.
 pub fn unix_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
 }
 
 fn ms_to_rfc3339(ms: u64) -> String {
@@ -205,11 +213,18 @@ impl AgentJournal {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         unix_now_ms().hash(&mut hasher);
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-            .hash(&mut hasher);
+        #[cfg(target_arch = "wasm32")]
+        {
+            js_sys::Math::random().to_bits().hash(&mut hasher);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+                .hash(&mut hasher);
+        }
         format!("runbox-{:016x}", hasher.finish())
     }
 

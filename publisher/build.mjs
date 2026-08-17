@@ -111,7 +111,7 @@ execSync('wasm-pack build --target web --release', {
 const template = JSON.parse(readFileSync(templatePath, 'utf8'));
 template.version = version;
 writeFileSync(pkgJsonPath, `${JSON.stringify(template, null, 2)}\n`);
-console.log(`pkg/package.json -> runboxjs@${version}`);
+console.log(`pkg/package.json -> @runboxjs/runboxjs@${version}`);
 
 if (process.argv.includes('--publish')) {
   console.log('Publishing to npm...');
@@ -119,5 +119,5 @@ if (process.argv.includes('--publish')) {
     stdio: 'inherit',
     cwd: join(root, 'pkg'),
   });
-  console.log(`runboxjs@${version} published`);
+  console.log(`@runboxjs/runboxjs@${version} published`);
 }

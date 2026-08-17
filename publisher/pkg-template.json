@@ -1,5 +1,5 @@
 {
-  "name": "runboxjs",
+  "name": "@runboxjs/runboxjs",
   "type": "module",
   "description": "A powerful WebAssembly-powered sandbox runtime for executing code, managing files, and running commands in isolated environments directly in the browser. Execute JavaScript, Python, Git commands, npm packages, and more in a secure, lightweight sandbox.",
   "keywords": [
