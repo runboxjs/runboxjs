@@ -39,13 +39,6 @@ impl FileMetadata {
             is_binary: std::str::from_utf8(content).is_err(),
         }
     }
-
-    fn update(&mut self, content: &[u8], now_ms: u64) {
-        self.size = content.len();
-        self.content_hash = fnv1a_hash(content);
-        self.modified_at = now_ms;
-        self.is_binary = std::str::from_utf8(content).is_err();
-    }
 }
 
 /// FNV-1a hash — rápido y buena distribución para detección de cambios.
@@ -67,6 +60,8 @@ pub struct Vfs {
     metadata: BTreeMap<String, FileMetadata>,
     /// Estadísticas globales del VFS.
     stats: VfsStats,
+    // Physical lengths only for deflated files. Metadata always counts logical bytes.
+    compressed: HashMap<String, usize>,
 }
 
 /// Estadísticas globales del VFS.
@@ -108,6 +103,7 @@ impl Vfs {
             pending_changes: Vec::new(),
             metadata: BTreeMap::new(),
             stats: VfsStats::default(),
+            compressed: HashMap::new(),
         }
     }
 
@@ -118,58 +114,82 @@ impl Vfs {
 
     /// Escribe un archivo con timestamp específico.
     pub fn write_at(&mut self, path: &str, content: Vec<u8>, now_ms: u64) -> Result<()> {
-        let parts = split_path(path);
-        let existed = get(&self.root, &parts).is_ok();
+        let meta = FileMetadata::from_content(&content, now_ms);
+        self.store(path, content, meta, false)
+    }
 
-        // Actualizar metadatos
-        let is_binary = std::str::from_utf8(&content).is_err();
-        if existed {
-            if let Some(meta) = self.metadata.get_mut(path) {
-                let old_size = meta.size;
-                let was_binary = meta.is_binary;
-                meta.update(&content, now_ms);
-                self.stats.total_size =
-                    self.stats.total_size.saturating_sub(old_size) + content.len();
-                if was_binary && !is_binary {
-                    self.stats.binary_count = self.stats.binary_count.saturating_sub(1);
-                } else if !was_binary && is_binary {
-                    self.stats.binary_count += 1;
-                }
-            }
+    fn store(
+        &mut self,
+        path: &str,
+        bytes: Vec<u8>,
+        mut meta: FileMetadata,
+        compressed: bool,
+    ) -> Result<()> {
+        let path = canonical(path);
+        let key = path.as_ref();
+        self.validate_parents(key)?;
+        let old = self.metadata.get(key);
+        let kind = if let Some(previous) = old {
+            meta.created_at = previous.created_at;
+            ChangeKind::Modified
         } else {
-            self.metadata.insert(
-                path.to_string(),
-                FileMetadata::from_content(&content, now_ms),
-            );
-            self.stats.file_count += 1;
-            self.stats.total_size += content.len();
-            if is_binary {
-                self.stats.binary_count += 1;
-            }
+            ChangeKind::Created
+        };
+        let physical_size = bytes.len();
+        let total = self.new_total(key, meta.size)?;
+        insert(&mut self.root, key, bytes)?;
+        self.record_metadata(key, meta, total);
+        if compressed {
+            self.compressed.insert(key.into(), physical_size);
+        } else {
+            self.compressed.remove(key);
         }
         self.stats.write_ops += 1;
+        self.notify(key, kind);
+        Ok(())
+    }
 
-        insert(&mut self.root, &parts, content)?;
-
-        // No emitir cambios en archivos internos de .git
-        if !path.starts_with("/.git/") {
-            self.pending_changes.push(FileChange {
-                path: path.to_string(),
-                kind: if existed {
-                    ChangeKind::Modified
-                } else {
-                    ChangeKind::Created
-                },
-                reason: None,
-            });
+    fn validate_parents(&self, key: &str) -> Result<()> {
+        if key == "/" {
+            return Err(RunboxError::Vfs("expected a file path".into()));
+        }
+        for (index, _) in key.match_indices('/').skip(1) {
+            if self.metadata.contains_key(&key[..index]) {
+                return Err(RunboxError::Vfs("expected directory".into()));
+            }
         }
         Ok(())
     }
 
-    /// Lee el contenido de un archivo.
+    fn new_total(&self, key: &str, size: usize) -> Result<usize> {
+        let old = self.metadata.get(key).map_or(0, |m| m.size);
+        (self.stats.total_size - old)
+            .checked_add(size)
+            .ok_or_else(|| RunboxError::Vfs("file sizes overflow".into()))
+    }
+
+    fn record_metadata(&mut self, key: &str, meta: FileMetadata, total: usize) {
+        self.stats.binary_count += usize::from(meta.is_binary);
+        if let Some(old) = self.metadata.insert(key.into(), meta) {
+            self.stats.binary_count -= usize::from(old.is_binary);
+        }
+        self.stats.file_count = self.metadata.len();
+        self.stats.total_size = total;
+    }
+
+    fn notify(&mut self, path: &str, kind: ChangeKind) {
+        if !path.starts_with("/.git/") {
+            self.pending_changes.push(FileChange {
+                path: path.into(),
+                kind,
+                reason: None,
+            });
+        }
+    }
+
+    /// Reads the stored bytes. Use read_maybe_compressed for logical contents.
     pub fn read(&self, path: &str) -> Result<&[u8]> {
-        let parts = split_path(path);
-        match get(&self.root, &parts)? {
+        match get(&self.root, path)? {
             Node::File(bytes) => Ok(bytes),
             Node::Dir(_) => Err(RunboxError::Vfs(format!("{path} is a directory"))),
         }
@@ -184,12 +204,7 @@ impl Vfs {
 
     /// Lista los entries de un directorio.
     pub fn list(&self, path: &str) -> Result<Vec<String>> {
-        let parts = split_path(path);
-        let node = if parts.is_empty() {
-            &self.root
-        } else {
-            get(&self.root, &parts)?
-        };
+        let node = get(&self.root, path)?;
         match node {
             Node::Dir(entries) => Ok(entries.keys().cloned().collect()),
             Node::File(_) => Err(RunboxError::Vfs(format!("{path} is not a directory"))),
@@ -198,71 +213,56 @@ impl Vfs {
 
     /// Elimina un archivo o directorio.
     pub fn remove(&mut self, path: &str) -> Result<()> {
-        let parts = split_path(path);
-        remove(&mut self.root, &parts)?;
-
-        // Actualizar metadatos y stats
-        if let Some(meta) = self.metadata.remove(path) {
-            self.stats.file_count = self.stats.file_count.saturating_sub(1);
-            self.stats.total_size = self.stats.total_size.saturating_sub(meta.size);
-            if meta.is_binary {
-                self.stats.binary_count = self.stats.binary_count.saturating_sub(1);
+        let path = canonical(path);
+        let key = path.as_ref();
+        if !self.is_lazy(key) {
+            remove(&mut self.root, key)?;
+        }
+        self.forget(key);
+        let prefix = format!("{key}/");
+        while let Some((child, _)) = self.metadata.range(prefix.clone()..).next() {
+            if !child.starts_with(&prefix) {
+                break;
             }
+            self.forget(&child.clone());
         }
-        // Limpiar metadatos de hijos (caso directorio)
-        let prefix = format!("{}/", path.trim_end_matches('/'));
-        let children: Vec<String> = self
-            .metadata
-            .keys()
-            .filter(|k| k.starts_with(&prefix))
-            .cloned()
-            .collect();
-        for child_path in children {
-            if let Some(meta) = self.metadata.remove(&child_path) {
-                self.stats.file_count = self.stats.file_count.saturating_sub(1);
-                self.stats.total_size = self.stats.total_size.saturating_sub(meta.size);
-                if meta.is_binary {
-                    self.stats.binary_count = self.stats.binary_count.saturating_sub(1);
-                }
-            }
-        }
-
-        if !path.starts_with("/.git/") {
-            self.pending_changes.push(FileChange {
-                path: path.to_string(),
-                kind: ChangeKind::Deleted,
-                reason: None,
-            });
-        }
+        self.notify(key, ChangeKind::Deleted);
         Ok(())
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.compressed.remove(key);
+        if let Some(old) = self.metadata.remove(key) {
+            self.stats.total_size -= old.size;
+            self.stats.binary_count -= usize::from(old.is_binary);
+            self.stats.file_count -= 1;
+        }
     }
 
     /// Verifica si existe un path.
     pub fn exists(&self, path: &str) -> bool {
-        let parts = split_path(path);
-        get(&self.root, &parts).is_ok()
+        get(&self.root, path).is_ok()
     }
 
     /// Crea un directorio (y sus padres si no existen).
     pub fn mkdir(&mut self, path: &str) -> Result<()> {
-        let parts = split_path(path);
-        mkdir_recursive(&mut self.root, &parts)?;
-
-        // No emitir cambios en archivos internos de .git
-        if !path.starts_with("/.git/") {
-            self.pending_changes.push(FileChange {
-                path: path.to_string(),
-                kind: ChangeKind::Created,
-                reason: None,
-            });
+        let path = canonical(path);
+        let key = path.as_ref();
+        if key == "/" {
+            return Ok(());
         }
+        self.validate_parents(key)?;
+        if self.metadata.contains_key(key) {
+            return Err(RunboxError::Vfs("expected directory".into()));
+        }
+        directory(&mut self.root, key)?;
+        self.notify(key, ChangeKind::Created);
         Ok(())
     }
 
     /// Verifica si un path es un directorio.
     pub fn is_dir(&self, path: &str) -> bool {
-        let parts = split_path(path);
-        matches!(get(&self.root, &parts), Ok(Node::Dir(_)))
+        matches!(get(&self.root, path), Ok(Node::Dir(_)))
     }
 
     /// Retorna todos los cambios pendientes y limpia la cola.
@@ -279,18 +279,17 @@ impl Vfs {
 
     /// Retorna los metadatos de un archivo.
     pub fn stat(&self, path: &str) -> Option<&FileMetadata> {
-        self.metadata.get(path)
+        self.metadata.get(canonical(path).as_ref())
     }
 
     /// Retorna el content hash de un archivo (para detección de cambios).
     pub fn content_hash(&self, path: &str) -> Option<u64> {
-        self.metadata.get(path).map(|m| m.content_hash)
+        self.stat(path).map(|m| m.content_hash)
     }
 
     /// Verifica si el contenido de un archivo cambió comparando hashes.
     pub fn has_changed(&self, path: &str, previous_hash: u64) -> bool {
-        self.metadata
-            .get(path)
+        self.stat(path)
             .is_none_or(|m| m.content_hash != previous_hash)
     }
 
@@ -322,15 +321,18 @@ impl Vfs {
 
     /// Calcula el tamaño de un directorio (recursivo).
     pub fn dir_size(&self, path: &str) -> usize {
-        let prefix = if path.ends_with('/') {
-            path.to_string()
-        } else {
-            format!("{path}/")
-        };
+        let path = canonical(path);
+        if path == "/" {
+            return self.stats.total_size;
+        }
+        if let Some(meta) = self.metadata.get(path.as_ref()) {
+            return meta.size;
+        }
+        let prefix = format!("{path}/");
         self.metadata
-            .iter()
-            .filter(|(p, _)| p.starts_with(&prefix) || *p == path)
-            .map(|(_, m)| m.size)
+            .range(prefix.clone()..)
+            .take_while(|(key, _)| key.starts_with(&prefix))
+            .map(|(_, meta)| meta.size)
             .sum()
     }
 
@@ -355,6 +357,20 @@ impl Vfs {
     /// Registra un archivo como "lazy" (solo metadatos, sin contenido).
     /// El contenido se carga posteriormente con `fulfill_lazy`.
     pub fn register_lazy(&mut self, path: &str, size: usize, content_hash: u64, now_ms: u64) {
+        let path = canonical(path);
+        let key = path.as_ref();
+        // The infallible legacy API ignores registrations conflicting with live nodes.
+        if self.exists(key) || self.validate_parents(key).is_err() {
+            return;
+        }
+        let Ok(total) = self.new_total(key, size) else {
+            return;
+        };
+        if let Some((parent, _)) = key.rsplit_once('/')
+            && directory(&mut self.root, parent).is_err()
+        {
+            return;
+        }
         let meta = FileMetadata {
             size,
             content_hash,
@@ -362,45 +378,40 @@ impl Vfs {
             modified_at: now_ms,
             is_binary: false,
         };
-        self.metadata.insert(path.to_string(), meta);
-        self.stats.file_count += 1;
-        self.stats.total_size += size;
-        // Don't insert into the tree — content will be loaded on demand
+        self.record_metadata(key, meta, total);
     }
 
-    /// Carga el contenido de un archivo previamente registrado como lazy.
+    /// Materialize only pending registrations, preserving their timestamp.
     pub fn fulfill_lazy(&mut self, path: &str, content: Vec<u8>) -> Result<()> {
-        let now_ms = 0; // Use 0; actual timestamp can be passed externally
-        if let Some(meta) = self.metadata.get_mut(path) {
-            meta.update(&content, now_ms);
+        if !self.is_lazy(path) {
+            return Err(RunboxError::Vfs("expected a pending lazy file".into()));
         }
-        let parts = split_path(path);
-        insert(&mut self.root, &parts, content)?;
-        Ok(())
+        let timestamp = self.stat(path).map_or(0, |meta| meta.modified_at);
+        self.write_at(path, content, timestamp)
     }
 
     /// Verifica si un archivo está registrado pero no cargado (lazy).
     pub fn is_lazy(&self, path: &str) -> bool {
-        self.metadata.contains_key(path) && !self.exists(path)
+        self.stat(path).is_some() && !self.exists(path)
     }
 
     // ── Streaming Reads ─────────────────────────────────────────────────────
     //
     // Para archivos grandes, permite leer por chunks sin cargar todo en memoria.
 
-    /// Lee un chunk de un archivo binario (offset + length).
+    /// Lee un chunk de un archivo binario offset.saturating_add(length).
     pub fn read_chunk(&self, path: &str, offset: usize, length: usize) -> Result<&[u8]> {
         let bytes = self.read(path)?;
         if offset >= bytes.len() {
             return Ok(&[]);
         }
-        let end = (offset + length).min(bytes.len());
+        let end = offset.saturating_add(length).min(bytes.len());
         Ok(&bytes[offset..end])
     }
 
     /// Retorna el tamaño de un archivo sin leer el contenido completo.
     pub fn file_size(&self, path: &str) -> Option<usize> {
-        self.metadata.get(path).map(|m| m.size)
+        self.stat(path).map(|m| m.size)
     }
 
     // ── Snapshot & Restore ──────────────────────────────────────────────────
@@ -460,61 +471,32 @@ impl Vfs {
         use std::io::Write;
 
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-        let _ = encoder.write_all(&content);
-        let compressed = encoder.finish().unwrap_or_else(|_| content.clone());
 
-        // Only use compressed version if it's actually smaller
-        if compressed.len() < content.len() {
-            // Store with a marker prefix so we know it's compressed
-            let mut stored = Vec::with_capacity(compressed.len() + 4);
-            stored.extend_from_slice(b"CMP\x01"); // Compression marker
-            stored.extend(compressed);
-
-            // Metadata tracks the original size
-            let now_ms = 0;
-            let existed = self.exists(path);
-            if existed {
-                if let Some(meta) = self.metadata.get_mut(path) {
-                    let old_size = meta.size;
-                    meta.size = content.len(); // Original size
-                    meta.content_hash = fnv1a_hash(&content);
-                    meta.modified_at = now_ms;
-                    self.stats.total_size =
-                        self.stats.total_size.saturating_sub(old_size) + stored.len();
-                }
-            } else {
-                let mut meta = FileMetadata::from_content(&content, now_ms);
-                meta.size = content.len();
-                self.metadata.insert(path.to_string(), meta);
-                self.stats.file_count += 1;
-                self.stats.total_size += stored.len();
-            }
-
-            let parts = split_path(path);
-            insert(&mut self.root, &parts, stored)?;
-        } else {
-            // Not worth compressing
-            self.write(path, content)?;
+        let error = |err| RunboxError::Vfs(format!("compression failed: {err}"));
+        encoder.write_all(&content).map_err(error)?;
+        let mut stored = encoder.finish().map_err(error)?;
+        if stored.len().saturating_add(4) >= content.len() {
+            return self.write(path, content);
         }
-        Ok(())
+        stored.splice(..0, *b"CMP\x01");
+        self.store(path, stored, FileMetadata::from_content(&content, 0), true)
     }
 
-    /// Lee un archivo, descomprimiendo si necesario.
     pub fn read_maybe_compressed(&self, path: &str) -> Result<Vec<u8>> {
+        use std::io::Read;
         let bytes = self.read(path)?;
-        if bytes.len() > 4 && &bytes[..4] == b"CMP\x01" {
-            use flate2::read::DeflateDecoder;
-            use std::io::Read;
-
-            let mut decoder = DeflateDecoder::new(&bytes[4..]);
-            let mut result = Vec::new();
-            decoder
-                .read_to_end(&mut result)
-                .map_err(|e| RunboxError::Vfs(format!("Decompression failed: {e}")))?;
-            Ok(result)
-        } else {
-            Ok(bytes.to_vec())
+        if !self.compressed.contains_key(canonical(path).as_ref()) {
+            return Ok(bytes.to_vec());
         }
+        let payload = bytes
+            .strip_prefix(b"CMP\x01")
+            .ok_or_else(|| RunboxError::Vfs("invalid compression marker".into()))?;
+        let mut decoder = flate2::read::DeflateDecoder::new(payload);
+        let mut result = Vec::new();
+        decoder
+            .read_to_end(&mut result)
+            .map_err(|e| RunboxError::Vfs(format!("decompression failed: {e}")))?;
+        Ok(result)
     }
 
     // ── Batch Operations ────────────────────────────────────────────────────
@@ -569,87 +551,84 @@ impl Default for Vfs {
     }
 }
 
-fn split_path(path: &str) -> Vec<String> {
-    path.trim_matches('/')
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
+fn segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').filter(|part| !part.is_empty())
 }
 
-fn get<'a>(node: &'a Node, parts: &[String]) -> Result<&'a Node> {
-    if parts.is_empty() {
-        return Ok(node);
+fn canonical(path: &str) -> std::borrow::Cow<'_, str> {
+    if path == "/" || (path.starts_with('/') && !path.ends_with('/') && !path.contains("//")) {
+        return path.into();
     }
-    match node {
-        Node::Dir(entries) => {
-            let child = entries
-                .get(&parts[0])
-                .ok_or_else(|| RunboxError::NotFound(parts[0].clone()))?;
-            get(child, &parts[1..])
-        }
-        Node::File(_) => Err(RunboxError::Vfs("expected directory".into())),
+    let mut key = String::with_capacity(path.len() + 1);
+    for part in segments(path) {
+        key.push('/');
+        key.push_str(part);
     }
+    if key.is_empty() {
+        key.push('/');
+    }
+    key.into()
 }
 
-fn insert(node: &mut Node, parts: &[String], content: Vec<u8>) -> Result<()> {
-    match node {
-        Node::Dir(entries) => {
-            if parts.len() == 1 {
-                entries.insert(parts[0].clone(), Node::File(content));
-                Ok(())
-            } else {
-                let child = entries
-                    .entry(parts[0].clone())
-                    .or_insert_with(|| Node::Dir(BTreeMap::new()));
-                insert(child, &parts[1..], content)
-            }
-        }
-        Node::File(_) => Err(RunboxError::Vfs("expected directory".into())),
+fn get<'a>(mut node: &'a Node, path: &str) -> Result<&'a Node> {
+    for part in segments(path) {
+        let Node::Dir(entries) = node else {
+            return Err(RunboxError::Vfs("expected directory".into()));
+        };
+        node = entries
+            .get(part)
+            .ok_or_else(|| RunboxError::NotFound(part.into()))?;
     }
+    Ok(node)
 }
 
-fn mkdir_recursive(node: &mut Node, parts: &[String]) -> Result<()> {
+fn directory<'a>(mut node: &'a mut Node, path: &str) -> Result<&'a mut BTreeMap<String, Node>> {
+    for part in segments(path) {
+        let Node::Dir(entries) = node else {
+            return Err(RunboxError::Vfs("expected directory".into()));
+        };
+        node = entries
+            .entry(part.into())
+            .or_insert_with(|| Node::Dir(BTreeMap::new()));
+    }
     match node {
-        Node::Dir(entries) => {
-            if parts.is_empty() {
-                return Ok(());
-            }
-            if parts.len() == 1 {
-                // Crear el directorio final si no existe
-                entries
-                    .entry(parts[0].clone())
-                    .or_insert_with(|| Node::Dir(BTreeMap::new()));
-                Ok(())
-            } else {
-                // Crear directorios intermedios recursivamente
-                let child = entries
-                    .entry(parts[0].clone())
-                    .or_insert_with(|| Node::Dir(BTreeMap::new()));
-                mkdir_recursive(child, &parts[1..])
-            }
-        }
-        Node::File(_) => Err(RunboxError::Vfs("expected directory".into())),
+        Node::Dir(entries) => Ok(entries),
+        _ => Err(RunboxError::Vfs("expected directory".into())),
     }
 }
 
-fn remove(node: &mut Node, parts: &[String]) -> Result<()> {
-    match node {
-        Node::Dir(entries) => {
-            if parts.len() == 1 {
-                entries
-                    .remove(&parts[0])
-                    .ok_or_else(|| RunboxError::NotFound(parts[0].clone()))?;
-                Ok(())
-            } else {
-                let child = entries
-                    .get_mut(&parts[0])
-                    .ok_or_else(|| RunboxError::NotFound(parts[0].clone()))?;
-                remove(child, &parts[1..])
-            }
-        }
-        Node::File(_) => Err(RunboxError::Vfs("expected directory".into())),
+fn insert(root: &mut Node, path: &str, content: Vec<u8>) -> Result<()> {
+    let (parent, name) = path
+        .rsplit_once('/')
+        .ok_or_else(|| RunboxError::Vfs("missing file name".into()))?;
+    let entries = directory(root, parent)?;
+    if matches!(entries.get(name), Some(Node::Dir(_))) {
+        return Err(RunboxError::Vfs("cannot overwrite directory".into()));
     }
+    entries.insert(name.into(), Node::File(content));
+    Ok(())
+}
+
+fn remove(mut node: &mut Node, path: &str) -> Result<()> {
+    let (parent, name) = path
+        .rsplit_once('/')
+        .filter(|(_, name)| !name.is_empty())
+        .ok_or_else(|| RunboxError::Vfs("cannot remove root".into()))?;
+    for part in segments(parent) {
+        let Node::Dir(entries) = node else {
+            return Err(RunboxError::Vfs("expected directory".into()));
+        };
+        node = entries
+            .get_mut(part)
+            .ok_or_else(|| RunboxError::NotFound(part.into()))?;
+    }
+    let Node::Dir(entries) = node else {
+        return Err(RunboxError::Vfs("expected directory".into()));
+    };
+    entries
+        .remove(name)
+        .ok_or_else(|| RunboxError::NotFound(name.into()))?;
+    Ok(())
 }
 
 /// Recolecta todos los paths de archivos recursivamente.
