@@ -1,12 +1,13 @@
+//! WebSocket — canal de comunicación bidireccional para preview en tiempo real.
+//!
+//! Reemplaza el polling de postMessage con un protocolo WebSocket para:
+//! - Sincronización de estado del VFS entre host y viewers
+//! - Indicador de conexión (conectado/reconectando/offline)
+//! - Reconexión automática con backoff exponencial
+//! - Propagación de cambios a todos los viewers conectados
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-/// WebSocket — canal de comunicación bidireccional para preview en tiempo real.
-///
-/// Reemplaza el polling de postMessage con un protocolo WebSocket para:
-/// - Sincronización de estado del VFS entre host y viewers
-/// - Indicador de conexión (conectado/reconectando/offline)
-/// - Reconexión automática con backoff exponencial
-/// - Propagación de cambios a todos los viewers conectados
 use std::collections::VecDeque;
 
 // ── Connection State ────────────────────────────────────────────────────────

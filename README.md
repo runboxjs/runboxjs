@@ -8,7 +8,7 @@
 
 - **npm package:** [`@runboxjs/runboxjs`](https://www.npmjs.com/package/@runboxjs/runboxjs)
 - **Rust crate source:** `runbox`
-- **Current version:** `1.2.0`
+- **Current version:** `1.2.1`
 
 ---
 

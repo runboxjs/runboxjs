@@ -1,9 +1,10 @@
+//! Hot Reload — detecta cambios en el VFS y decide la estrategia de recarga.
+//! Incluye detección de framework para HMR, CSS morphing con transiciones,
+//! preservación de estado, error overlay, y progreso de recarga.
+
 use crate::vfs::{ChangeKind, FileChange};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-/// Hot Reload — detecta cambios en el VFS y decide la estrategia de recarga.
-/// Incluye detección de framework para HMR, CSS morphing con transiciones,
-/// preservación de estado, error overlay, y progreso de recarga.
 use std::collections::VecDeque;
 
 // ── Estrategia de recarga ─────────────────────────────────────────────────────

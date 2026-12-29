@@ -1,22 +1,22 @@
-/// Preview system — manages project preview sessions with custom domain support,
-/// share URLs, live reload injection, and Open Graph metadata for social sharing.
-///
-/// Architecture:
-///   1. PreviewConfig holds domain, port, base path, CORS, and metadata settings.
-///   2. PreviewSession tracks the lifecycle of an active preview (start/stop/status).
-///   3. PreviewRouter resolves incoming requests against the config and VFS.
-///   4. The WASM layer exposes methods to JS; the host page renders the iframe.
-///
-/// Custom domain flow:
-///   - User configures `domain` in PreviewConfig (e.g., "preview.myapp.com").
-///   - The host application maps that domain (DNS CNAME / reverse proxy) to
-///     the page running RunBox WASM.
-///   - Service Worker routes requests for that origin through RunBox.
-///   - Share URLs use the custom domain so third parties can view the project.
+//! Preview system — manages project preview sessions with custom domain support,
+//! share URLs, live reload injection, and Open Graph metadata for social sharing.
+//!
+//! Architecture:
+//!   1. PreviewConfig holds domain, port, base path, CORS, and metadata settings.
+//!   2. PreviewSession tracks the lifecycle of an active preview (start/stop/status).
+//!   3. PreviewRouter resolves incoming requests against the config and VFS.
+//!   4. The WASM layer exposes methods to JS; the host page renders the iframe.
+//!
+//! Custom domain flow:
+//!   - User configures `domain` in PreviewConfig (e.g., "preview.myapp.com").
+//!   - The host application maps that domain (DNS CNAME / reverse proxy) to
+//!     the page running RunBox WASM.
+//!   - Service Worker routes requests for that origin through RunBox.
+//!   - Share URLs use the custom domain so third parties can view the project.
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::error::{Result, RunboxError};
 use crate::vfs::Vfs;
 
 // ── Preview configuration ────────────────────────────────────────────────────
@@ -645,128 +645,8 @@ impl PreviewSession {
     }
 }
 
-// ── Preview manager ──────────────────────────────────────────────────────────
-
-/// Manages preview sessions. Supports one active session at a time.
-#[derive(Debug)]
-pub struct PreviewManager {
-    /// The current active session (if any).
-    pub session: Option<PreviewSession>,
-    /// History of past sessions (limited).
-    history: Vec<PreviewSession>,
-    /// Maximum history entries.
-    max_history: usize,
-}
-
-impl PreviewManager {
-    pub fn new() -> Self {
-        Self {
-            session: None,
-            history: Vec::new(),
-            max_history: 10,
-        }
-    }
-
-    /// Start a new preview session with the given config.
-    /// Stops the current session if one is active.
-    pub fn start(&mut self, config: PreviewConfig, now_ms: u64) -> &PreviewSession {
-        // Stop current session if active
-        if let Some(mut old) = self.session.take() {
-            old.stop();
-            if self.history.len() >= self.max_history {
-                self.history.remove(0);
-            }
-            self.history.push(old);
-        }
-
-        let mut session = PreviewSession::new(config);
-        session.start(now_ms);
-        self.session = Some(session);
-        self.session.as_ref().unwrap()
-    }
-
-    /// Stop the current session.
-    pub fn stop(&mut self) -> Result<()> {
-        match self.session.as_mut() {
-            Some(s) => {
-                s.stop();
-                Ok(())
-            }
-            None => Err(RunboxError::Runtime("no active preview session".into())),
-        }
-    }
-
-    /// Get the current session (if any).
-    pub fn current(&self) -> Option<&PreviewSession> {
-        self.session.as_ref()
-    }
-
-    /// Get a mutable reference to the current session.
-    pub fn current_mut(&mut self) -> Option<&mut PreviewSession> {
-        self.session.as_mut()
-    }
-
-    /// Check if a preview is currently running.
-    pub fn is_running(&self) -> bool {
-        matches!(
-            self.session.as_ref().map(|s| &s.status),
-            Some(PreviewStatus::Running)
-        )
-    }
-
-    /// Update the configuration of the current session.
-    pub fn update_config(&mut self, config: PreviewConfig) -> Result<()> {
-        match self.session.as_mut() {
-            Some(s) => {
-                s.config = config;
-                Ok(())
-            }
-            None => Err(RunboxError::Runtime("no active preview session".into())),
-        }
-    }
-
-    /// Set the custom domain for the current session.
-    pub fn set_domain(&mut self, domain: &str) -> Result<()> {
-        match self.session.as_mut() {
-            Some(s) => {
-                s.config.domain = Some(domain.to_string());
-                Ok(())
-            }
-            None => Err(RunboxError::Runtime("no active preview session".into())),
-        }
-    }
-
-    /// Generate a share URL for the current session.
-    pub fn share(&mut self) -> Result<String> {
-        match self.session.as_mut() {
-            Some(s) => {
-                s.generate_share_token();
-                Ok(s.share_url())
-            }
-            None => Err(RunboxError::Runtime("no active preview session".into())),
-        }
-    }
-
-    /// Get session history.
-    pub fn history(&self) -> &[PreviewSession] {
-        &self.history
-    }
-
-    /// Status as JSON.
-    pub fn status_json(&self) -> String {
-        match &self.session {
-            Some(s) => s.to_json(),
-            None => serde_json::json!({ "status": "idle", "session": null }).to_string(),
-        }
-    }
-}
-
-impl Default for PreviewManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
+mod manager;
+pub use manager::PreviewManager;
 // ── Preview router ───────────────────────────────────────────────────────────
 
 /// Handles an incoming preview request and produces a response.
@@ -855,153 +735,8 @@ pub fn handle_preview_request(
     response
 }
 
-// ── HTML injection ──────────────────────────────────────────────────────────
-
-/// Case-insensitive search for an ASCII needle in a string.
-/// Returns the byte position in the *original* string, avoiding the
-/// byte-length mismatch that `str::to_lowercase().find()` causes with
-/// multi-byte Unicode characters (e.g. İ → i̇ changes byte length).
-fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
-    let needle_bytes = needle.as_bytes();
-    let haystack_bytes = haystack.as_bytes();
-    if needle_bytes.is_empty() || haystack_bytes.len() < needle_bytes.len() {
-        return None;
-    }
-    'outer: for i in 0..=(haystack_bytes.len() - needle_bytes.len()) {
-        for j in 0..needle_bytes.len() {
-            if !haystack_bytes[i + j].eq_ignore_ascii_case(&needle_bytes[j]) {
-                continue 'outer;
-            }
-        }
-        return Some(i);
-    }
-    None
-}
-
-/// Inject live-reload script and meta tags into an HTML document.
-fn inject_into_html(html: &str, session: &PreviewSession) -> String {
-    let mut result = html.to_string();
-
-    // Build the meta tags
-    let canonical = session.base_url();
-    let meta_tags = session.config.metadata.to_meta_tags(&canonical);
-
-    // Build the live-reload script
-    let live_reload_script = LIVE_RELOAD_SCRIPT;
-
-    // Inject meta tags after <head> (or at the beginning if no <head>)
-    // Uses ASCII case-insensitive search on the original string to avoid
-    // byte-position misalignment from to_lowercase() on multi-byte chars.
-    if let Some(pos) = find_ascii_case_insensitive(&result, "<head>") {
-        let insert_pos = pos + 6; // after "<head>"
-        result.insert_str(insert_pos, &format!("\n{meta_tags}"));
-    } else if let Some(pos) = find_ascii_case_insensitive(&result, "<html>") {
-        let insert_pos = pos + 6;
-        result.insert_str(insert_pos, &format!("\n<head>\n{meta_tags}</head>\n"));
-    }
-
-    // Inject live-reload script before </body> (or at the end)
-    if let Some(pos) = find_ascii_case_insensitive(&result, "</body>") {
-        result.insert_str(pos, live_reload_script);
-    } else {
-        result.push_str(live_reload_script);
-    }
-
-    result
-}
-
-/// The live-reload client script injected into HTML pages.
-/// Uses postMessage to communicate with the RunBox host.
-const LIVE_RELOAD_SCRIPT: &str = r#"
-<script data-runbox-live-reload>
-(function() {
-  'use strict';
-  var RUNBOX_LR = window.__RUNBOX_LIVE_RELOAD || {};
-  RUNBOX_LR.connected = false;
-
-  // Listen for reload messages from the RunBox host
-  window.addEventListener('message', function(event) {
-    var data = event.data;
-    if (!data || !data.__runbox) return;
-
-    switch (data.type) {
-      case 'reload':
-        if (data.hard) {
-          window.location.reload();
-        } else {
-          // Soft reload — try to update CSS only
-          var links = document.querySelectorAll('link[rel="stylesheet"]');
-          links.forEach(function(link) {
-            var href = link.href;
-            if (href) {
-              var url = new URL(href);
-              url.searchParams.set('_rb_t', Date.now());
-              link.href = url.toString();
-            }
-          });
-        }
-        break;
-
-      case 'inject_css':
-        // Hot-inject updated CSS files
-        if (data.paths && data.paths.length) {
-          data.paths.forEach(function(path) {
-            var links = document.querySelectorAll('link[rel="stylesheet"]');
-            links.forEach(function(link) {
-              if (link.href && link.href.includes(path)) {
-                var url = new URL(link.href);
-                url.searchParams.set('_rb_t', Date.now());
-                link.href = url.toString();
-              }
-            });
-          });
-        }
-        break;
-
-      case 'hmr':
-        // Full reload as fallback (true HMR requires bundler support)
-        window.location.reload();
-        break;
-
-      case 'navigate':
-        if (data.url) {
-          window.location.href = data.url;
-        }
-        break;
-
-      case 'request_screenshot':
-        // Auto-generate screenshot for og:image
-        // In a real environment, this utilizes html2canvas or native mediaDevices API
-        try {
-          if (window.html2canvas) {
-            window.html2canvas(document.body).then(canvas => {
-                var dataUrl = canvas.toDataURL("image/png");
-                window.parent.postMessage({ __runbox: true, type: 'screenshot_result', dataUrl: dataUrl }, '*');
-            });
-          } else {
-            console.warn('[RunBox] html2canvas not found for auto-screenshot');
-            // Mock response if not available in current dom
-            window.parent.postMessage({ __runbox: true, type: 'screenshot_result', error: "not_available" }, '*');
-          }
-        } catch(e) {
-          console.error(e);
-        }
-        break;
-    }
-  });
-
-  // Notify host that we're ready for live-reload
-  if (window.parent !== window) {
-    window.parent.postMessage({ __runbox: true, type: 'lr_ready' }, '*');
-  }
-
-  RUNBOX_LR.connected = true;
-  window.__RUNBOX_LIVE_RELOAD = RUNBOX_LR;
-  console.log('[RunBox] Live reload connected');
-})();
-</script>
-"#;
-
+mod html;
+use html::inject_into_html;
 // ── Extended MIME types ──────────────────────────────────────────────────────
 
 /// Extended MIME type detection with more file types than the base network module.

@@ -114,3 +114,30 @@ fn bounded_queues_keep_newest_items_in_order() {
     }
     assert!(channel.drain_pending().is_empty());
 }
+
+#[test]
+fn preview_history_retains_ten_stopped_sessions() {
+    use runbox::preview::{PreviewConfig, PreviewManager, PreviewStatus};
+    let mut manager = PreviewManager::new();
+    for i in 0..15 {
+        manager.start(PreviewConfig::default(), i);
+    }
+    assert_eq!(manager.history().len(), 10);
+    for (time, session) in (4..14).zip(manager.history()) {
+        assert_eq!(session.started_at, Some(time));
+        assert_eq!(session.status, PreviewStatus::Stopped);
+    }
+    assert!(manager.is_running());
+}
+
+#[test]
+fn reload_history_is_bounded() {
+    use runbox::hotreload::HotReloader;
+    let mut fs = Vfs::new();
+    let mut reloader = HotReloader::new(0);
+    for i in 0..150 {
+        fs.write("/a.js", vec![i]).unwrap();
+        assert!(reloader.feed(fs.drain_changes(), u64::from(i)).is_some());
+    }
+    assert_eq!(reloader.reload_count(), 100);
+}

@@ -1,9 +1,10 @@
+//! Virtual Filesystem — sistema de archivos en memoria de alto rendimiento.
+//! Todos los runtimes (Bun, Python, etc.) operan sobre este VFS.
+//! Incluye tracking de cambios para hot-reload, metadatos de archivos,
+//! content hashing, glob matching, y estadísticas.
+
 use crate::error::{Result, RunboxError};
 use serde::{Deserialize, Serialize};
-/// Virtual Filesystem — sistema de archivos en memoria de alto rendimiento.
-/// Todos los runtimes (Bun, Python, etc.) operan sobre este VFS.
-/// Incluye tracking de cambios para hot-reload, metadatos de archivos,
-/// content hashing, glob matching, y estadísticas.
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,44 +13,15 @@ pub enum Node {
     Dir(BTreeMap<String, Node>),
 }
 
-// ── File Metadata ───────────────────────────────────────────────────────────
-
-/// Metadatos de un archivo en el VFS.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FileMetadata {
-    /// Tamaño en bytes.
-    pub size: usize,
-    /// Hash del contenido (FNV-1a para rapidez).
-    pub content_hash: u64,
-    /// Timestamp de creación (ms).
-    pub created_at: u64,
-    /// Timestamp de última modificación (ms).
-    pub modified_at: u64,
-    /// Si el archivo contiene datos binarios (no UTF-8 válido).
-    pub is_binary: bool,
-}
-
-impl FileMetadata {
-    fn from_content(content: &[u8], now_ms: u64) -> Self {
-        Self {
-            size: content.len(),
-            content_hash: fnv1a_hash(content),
-            created_at: now_ms,
-            modified_at: now_ms,
-            is_binary: std::str::from_utf8(content).is_err(),
-        }
-    }
-}
-
-/// FNV-1a hash — rápido y buena distribución para detección de cambios.
-fn fnv1a_hash(data: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &byte in data {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
+mod compression;
+mod metadata;
+mod paths;
+mod tree;
+pub use metadata::FileMetadata;
+#[cfg(test)]
+use metadata::fnv1a_hash;
+use paths::canonical;
+use tree::{collect_paths, directory, get, insert, remove};
 
 #[derive(Debug)]
 pub struct Vfs {
@@ -463,45 +435,6 @@ impl Vfs {
         }
     }
 
-    // ── Compression ─────────────────────────────────────────────────────────
-    //
-    // Compresión simple para almacenar archivos grandes en menos memoria.
-
-    /// Escribe un archivo con compresión (usando flate2 deflate).
-    pub fn write_compressed(&mut self, path: &str, content: Vec<u8>) -> Result<()> {
-        use flate2::Compression;
-        use flate2::write::DeflateEncoder;
-        use std::io::Write;
-
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-
-        let error = |err| RunboxError::Vfs(format!("compression failed: {err}"));
-        encoder.write_all(&content).map_err(error)?;
-        let mut stored = encoder.finish().map_err(error)?;
-        if stored.len().saturating_add(4) >= content.len() {
-            return self.write(path, content);
-        }
-        stored.splice(..0, *b"CMP\x01");
-        self.store(path, stored, FileMetadata::from_content(&content, 0), true)
-    }
-
-    pub fn read_maybe_compressed(&self, path: &str) -> Result<Vec<u8>> {
-        use std::io::Read;
-        let bytes = self.read(path)?;
-        if !self.compressed.contains_key(canonical(path).as_ref()) {
-            return Ok(bytes.to_vec());
-        }
-        let payload = bytes
-            .strip_prefix(b"CMP\x01")
-            .ok_or_else(|| RunboxError::Vfs("invalid compression marker".into()))?;
-        let mut decoder = flate2::read::DeflateDecoder::new(payload);
-        let mut result = Vec::new();
-        decoder
-            .read_to_end(&mut result)
-            .map_err(|e| RunboxError::Vfs(format!("decompression failed: {e}")))?;
-        Ok(result)
-    }
-
     // ── Batch Operations ────────────────────────────────────────────────────
 
     /// Escribe múltiples archivos de una vez (más eficiente que llamar write() en loop).
@@ -551,105 +484,6 @@ impl VfsSnapshotDiff {
 impl Default for Vfs {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-fn segments(path: &str) -> impl Iterator<Item = &str> {
-    path.split('/').filter(|part| !part.is_empty())
-}
-
-fn canonical(path: &str) -> std::borrow::Cow<'_, str> {
-    if path == "/" || (path.starts_with('/') && !path.ends_with('/') && !path.contains("//")) {
-        return path.into();
-    }
-    let mut key = String::with_capacity(path.len() + 1);
-    for part in segments(path) {
-        key.push('/');
-        key.push_str(part);
-    }
-    if key.is_empty() {
-        key.push('/');
-    }
-    key.into()
-}
-
-fn get<'a>(mut node: &'a Node, path: &str) -> Result<&'a Node> {
-    for part in segments(path) {
-        let Node::Dir(entries) = node else {
-            return Err(RunboxError::Vfs("expected directory".into()));
-        };
-        node = entries
-            .get(part)
-            .ok_or_else(|| RunboxError::NotFound(part.into()))?;
-    }
-    Ok(node)
-}
-
-fn directory<'a>(mut node: &'a mut Node, path: &str) -> Result<&'a mut BTreeMap<String, Node>> {
-    for part in segments(path) {
-        let Node::Dir(entries) = node else {
-            return Err(RunboxError::Vfs("expected directory".into()));
-        };
-        node = entries
-            .entry(part.into())
-            .or_insert_with(|| Node::Dir(BTreeMap::new()));
-    }
-    match node {
-        Node::Dir(entries) => Ok(entries),
-        _ => Err(RunboxError::Vfs("expected directory".into())),
-    }
-}
-
-fn insert(root: &mut Node, path: &str, content: Vec<u8>) -> Result<()> {
-    let (parent, name) = path
-        .rsplit_once('/')
-        .ok_or_else(|| RunboxError::Vfs("missing file name".into()))?;
-    let entries = directory(root, parent)?;
-    if matches!(entries.get(name), Some(Node::Dir(_))) {
-        return Err(RunboxError::Vfs("cannot overwrite directory".into()));
-    }
-    entries.insert(name.into(), Node::File(content));
-    Ok(())
-}
-
-fn remove(mut node: &mut Node, path: &str) -> Result<()> {
-    let (parent, name) = path
-        .rsplit_once('/')
-        .filter(|(_, name)| !name.is_empty())
-        .ok_or_else(|| RunboxError::Vfs("cannot remove root".into()))?;
-    for part in segments(parent) {
-        let Node::Dir(entries) = node else {
-            return Err(RunboxError::Vfs("expected directory".into()));
-        };
-        node = entries
-            .get_mut(part)
-            .ok_or_else(|| RunboxError::NotFound(part.into()))?;
-    }
-    let Node::Dir(entries) = node else {
-        return Err(RunboxError::Vfs("expected directory".into()));
-    };
-    entries
-        .remove(name)
-        .ok_or_else(|| RunboxError::NotFound(name.into()))?;
-    Ok(())
-}
-
-/// Recolecta todos los paths de archivos recursivamente.
-fn collect_paths(node: &Node, prefix: String, paths: &mut Vec<String>) {
-    match node {
-        Node::File(_) => {
-            paths.push(format!("/{prefix}"));
-        }
-        Node::Dir(entries) => {
-            for (name, child) in entries {
-                let child_path = if prefix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{prefix}/{name}")
-                };
-                collect_paths(child, child_path, paths);
-            }
-        }
     }
 }
 

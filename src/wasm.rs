@@ -873,7 +873,7 @@ fn execute_pipeline(
             cmd_owned.stdin = Some(data);
         }
 
-        let result = dispatch_command(&cmd_owned, vfs, pm, state);
+        let result = crate::runtime::dispatch(&cmd_owned, vfs, pm, Some(state));
         let out = match result {
             Ok(o) => o,
             Err(e) => ExecOutput {
@@ -921,38 +921,6 @@ fn execute_pipeline(
     (last_stdout, last_stderr, last_exit)
 }
 
-fn dispatch_command(
-    cmd: &crate::shell::Command,
-    vfs: &mut crate::vfs::Vfs,
-    pm: &mut crate::process::ProcessManager,
-    state: &mut crate::shell::ShellState,
-) -> crate::error::Result<crate::runtime::ExecOutput> {
-    use crate::runtime::Runtime;
-    use crate::runtime::bun::BunRuntime;
-    use crate::runtime::git::GitRuntime;
-    use crate::runtime::npm::PackageManagerRuntime;
-    use crate::runtime::python::PythonRuntime;
-    use crate::runtime::shell_builtins::ShellBuiltins;
-    use crate::shell::RuntimeTarget;
-
-    match RuntimeTarget::detect(cmd) {
-        RuntimeTarget::Shell => ShellBuiltins.exec_with_state(cmd, vfs, pm, state),
-        RuntimeTarget::Bun => BunRuntime.exec(cmd, vfs, pm),
-        RuntimeTarget::Git => GitRuntime.exec(cmd, vfs, pm),
-        RuntimeTarget::Npm => PackageManagerRuntime::npm().exec(cmd, vfs, pm),
-        RuntimeTarget::Pnpm => PackageManagerRuntime::pnpm().exec(cmd, vfs, pm),
-        RuntimeTarget::Yarn => PackageManagerRuntime::yarn().exec(cmd, vfs, pm),
-        RuntimeTarget::Python => PythonRuntime.exec(cmd, vfs, pm),
-        _ => {
-            use crate::error::RunboxError;
-            Err(RunboxError::Shell(format!(
-                "{}: command not found",
-                cmd.program
-            )))
-        }
-    }
-}
-
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 #[cfg(target_arch = "wasm32")]
@@ -964,17 +932,6 @@ trait IntoJsError<T> {
 impl<T> IntoJsError<T> for crate::error::Result<T> {
     fn js_err(self) -> Result<T, JsValue> {
         self.map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_wasm_dummy() {
-        // Dummy test for coverage in wasm.rs
-        assert!(true);
     }
 }
 
@@ -1005,16 +962,8 @@ impl TerminalSession {
     pub fn exec(&mut self, command: &str) -> Result<JsValue, JsValue> {
         match self.inner.exec(command) {
             Ok(result) => {
-                // 🔧 CORRECCIÓN: Convertir Vec<u8> a arrays de números para JSON
-                let stdout_array: Vec<u8> = result.stdout;
-                let stderr_array: Vec<u8> = result.stderr;
-
-                // Crear Uint8Array directamente en lugar de pasar por JSON
-                let stdout_js = js_sys::Uint8Array::new_with_length(stdout_array.len() as u32);
-                stdout_js.copy_from(&stdout_array);
-
-                let stderr_js = js_sys::Uint8Array::new_with_length(stderr_array.len() as u32);
-                stderr_js.copy_from(&stderr_array);
+                let stdout_js = js_sys::Uint8Array::from(result.stdout.as_slice());
+                let stderr_js = js_sys::Uint8Array::from(result.stderr.as_slice());
 
                 // Crear objeto resultado
                 let obj = js_sys::Object::new();

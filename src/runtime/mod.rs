@@ -32,3 +32,29 @@ pub trait Runtime {
     fn name(&self) -> &'static str;
     fn exec(&self, cmd: &Command, vfs: &mut Vfs, pm: &mut ProcessManager) -> Result<ExecOutput>;
 }
+
+/// Shared dispatch after each frontend has handled its own parsing and builtins.
+pub(crate) fn dispatch(
+    cmd: &Command,
+    vfs: &mut Vfs,
+    pm: &mut ProcessManager,
+    state: Option<&mut crate::shell::ShellState>,
+) -> Result<ExecOutput> {
+    use crate::shell::RuntimeTarget;
+    use npm::PackageManagerRuntime;
+    match RuntimeTarget::detect(cmd) {
+        RuntimeTarget::Shell => match state {
+            Some(state) => shell_builtins::ShellBuiltins.exec_with_state(cmd, vfs, pm, state),
+            None => shell_builtins::ShellBuiltins.exec(cmd, vfs, pm),
+        },
+        RuntimeTarget::Bun => bun::BunRuntime.exec(cmd, vfs, pm),
+        RuntimeTarget::Git => git::GitRuntime.exec(cmd, vfs, pm),
+        RuntimeTarget::Python => python::PythonRuntime.exec(cmd, vfs, pm),
+        RuntimeTarget::Npm => PackageManagerRuntime::npm().exec(cmd, vfs, pm),
+        RuntimeTarget::Pnpm => PackageManagerRuntime::pnpm().exec(cmd, vfs, pm),
+        RuntimeTarget::Yarn => PackageManagerRuntime::yarn().exec(cmd, vfs, pm),
+        RuntimeTarget::Curl | RuntimeTarget::Unknown => Err(crate::error::RunboxError::Shell(
+            format!("{}: command not found", cmd.program),
+        )),
+    }
+}

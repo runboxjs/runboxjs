@@ -2,8 +2,7 @@
 /// Versión FINAL corregida y limpia
 use crate::error::{Result, RunboxError};
 use crate::process::{Pid, ProcessManager};
-use crate::runtime::Runtime;
-use crate::shell::{Command, RuntimeTarget};
+use crate::shell::Command;
 use crate::terminal::Terminal;
 use crate::vfs::Vfs;
 use serde::{Deserialize, Serialize};
@@ -589,23 +588,6 @@ impl TerminalSession {
             return self.builtin_npm_init(cmd);
         }
 
-        let target = RuntimeTarget::detect(cmd);
-        let runtime: Box<dyn Runtime> = match target {
-            RuntimeTarget::Bun => Box::new(crate::runtime::bun::BunRuntime),
-            RuntimeTarget::Python => Box::new(crate::runtime::python::PythonRuntime),
-            RuntimeTarget::Git => Box::new(crate::runtime::git::GitRuntime),
-            RuntimeTarget::Npm => Box::new(crate::runtime::npm::PackageManagerRuntime::npm()),
-            RuntimeTarget::Pnpm => Box::new(crate::runtime::npm::PackageManagerRuntime::pnpm()),
-            RuntimeTarget::Yarn => Box::new(crate::runtime::npm::PackageManagerRuntime::yarn()),
-            RuntimeTarget::Shell => Box::new(crate::runtime::shell_builtins::ShellBuiltins),
-            _ => {
-                return Err(RunboxError::Shell(format!(
-                    "{}: command not found",
-                    cmd.program
-                )));
-            }
-        };
-
         let mut runtime_cmd = cmd.clone();
         runtime_cmd.env = self
             .env
@@ -618,7 +600,14 @@ impl TerminalSession {
         let pid = self
             .pm
             .spawn(&runtime_cmd.program, runtime_cmd.args.clone());
-        let output = runtime.exec(&runtime_cmd, &mut self.vfs, &mut self.pm)?;
+        let result = crate::runtime::dispatch(&runtime_cmd, &mut self.vfs, &mut self.pm, None);
+        let output = match result {
+            Ok(output) => output,
+            Err(error) => {
+                self.pm.exit(pid, 1)?;
+                return Err(error);
+            }
+        };
         self.pm.exit(pid, output.exit_code)?;
 
         Ok(CommandResult {
