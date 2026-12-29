@@ -106,20 +106,22 @@ impl PackageCache {
     /// Record a cached package.
     pub fn record(&mut self, entry: PackageCacheEntry) {
         let key = cache_key(&entry.name, &entry.version);
-        self.total_size += entry.size_bytes;
-
-        // Evict oldest if at capacity
-        if self.entries.len() >= self.max_entries
-            && let Some(oldest_key) = self
+        if self.max_entries == 0 {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.total_size -= previous.size_bytes;
+        } else if self.entries.len() >= self.max_entries
+            && let Some(oldest) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, e)| e.cached_at)
                 .map(|(k, _)| k.clone())
-            && let Some(removed) = self.entries.remove(&oldest_key)
+            && let Some(previous) = self.entries.remove(&oldest)
         {
-            self.total_size = self.total_size.saturating_sub(removed.size_bytes);
+            self.total_size -= previous.size_bytes;
         }
-
+        self.total_size += entry.size_bytes;
         self.entries.insert(key, entry);
     }
 
