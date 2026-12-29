@@ -17,3 +17,13 @@ fn invalid_writes_do_not_interrupt_the_session() {
     assert_ne!(app.hot_flush(), "null");
     assert!(app.exec("echo ready").contains("ready"));
 }
+
+#[wasm_bindgen_test]
+fn command_globs_expand_after_writes() {
+    let mut app = RunboxInstance::new();
+    app.write_file("/entry.js", b"one").unwrap();
+    app.write_file("/style.css", b"two").unwrap();
+    let output = app.exec("echo /*.js");
+    assert!(output.contains("entry.js"), "{output}");
+    assert!(!output.contains("style.css"));
+}

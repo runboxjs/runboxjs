@@ -1180,6 +1180,14 @@ mod tests {
     }
 
     #[test]
+    fn failed_dispatch_leaves_no_running_process() {
+        let mut session = TerminalSession::new();
+        assert!(session.exec("unknown-runbox-command").is_err());
+        assert!(session.pm.running().is_empty());
+        assert_eq!(session.exec("echo ready").unwrap().exit_code, 0);
+    }
+
+    #[test]
     fn demo_shell_features_work_end_to_end() {
         let mut session = TerminalSession::new();
 

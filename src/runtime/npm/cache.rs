@@ -61,27 +61,38 @@ impl PackageCache {
 
     /// Record a cached package.
     pub fn record(&mut self, entry: PackageCacheEntry) {
-        let key = cache_key(&entry.name, &entry.version);
         if self.max_entries == 0 {
             return;
         }
-        let victim = if let Some(old) = self.entries.get(&key) {
-            Some((old.cached_at, key.clone()))
-        } else if self.entries.len() >= self.max_entries {
-            self.by_age.first().cloned()
-        } else {
-            None
-        };
-        let removed = victim
-            .as_ref()
-            .and_then(|(_, k)| self.entries.get(k))
-            .map_or(0, |old| old.size_bytes);
-        let Some(total) = (self.total_size - removed).checked_add(entry.size_bytes) else {
+        let key = cache_key(&entry.name, &entry.version);
+        if let Some(old) = self.entries.get_mut(&key) {
+            let Some(total) = (self.total_size - old.size_bytes).checked_add(entry.size_bytes)
+            else {
+                return;
+            };
+            if old.cached_at != entry.cached_at {
+                self.by_age.remove(&(old.cached_at, key.clone()));
+                self.by_age.insert((entry.cached_at, key));
+            }
+            *old = entry;
+            self.total_size = total;
+            return;
+        }
+
+        let mut total = self.total_size;
+        if self.entries.len() >= self.max_entries
+            && let Some((_, oldest)) = self.by_age.first()
+            && let Some(old) = self.entries.get(oldest)
+        {
+            total -= old.size_bytes;
+        }
+        let Some(total) = total.checked_add(entry.size_bytes) else {
             return;
         };
-        if let Some(old) = victim {
-            self.by_age.remove(&old);
-            self.entries.remove(&old.1);
+        if self.entries.len() >= self.max_entries
+            && let Some((_, oldest)) = self.by_age.pop_first()
+        {
+            self.entries.remove(&oldest);
         }
         self.total_size = total;
         self.by_age.insert((entry.cached_at, key.clone()));

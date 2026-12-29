@@ -832,7 +832,7 @@ mod tests {
         let resp_json: serde_json::Value = serde_json::from_str(&response).unwrap();
 
         assert_eq!(resp_json["id"], 2);
-        assert!(resp_json["result"]["tools"].as_array().unwrap().len() > 0);
+        assert!(!resp_json["result"]["tools"].as_array().unwrap().is_empty());
     }
 
     #[test]

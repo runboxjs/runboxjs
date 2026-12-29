@@ -930,9 +930,11 @@ mod tests {
 
     #[test]
     fn network_policy_blacklist() {
-        let mut policy = NetworkPolicy::default();
-        policy.domains = vec!["evil.com".into(), "*.malware.org".into()];
-        policy.mode = NetworkFilterMode::Blacklist;
+        let policy = NetworkPolicy {
+            domains: vec!["evil.com".into(), "*.malware.org".into()],
+            mode: NetworkFilterMode::Blacklist,
+            ..Default::default()
+        };
 
         assert!(policy.is_allowed("example.com"));
         assert!(!policy.is_allowed("evil.com"));
@@ -945,9 +947,11 @@ mod tests {
 
     #[test]
     fn network_policy_whitelist() {
-        let mut policy = NetworkPolicy::default();
-        policy.domains = vec!["api.example.com".into(), "*.cdn.com".into()];
-        policy.mode = NetworkFilterMode::Whitelist;
+        let policy = NetworkPolicy {
+            domains: vec!["api.example.com".into(), "*.cdn.com".into()],
+            mode: NetworkFilterMode::Whitelist,
+            ..Default::default()
+        };
 
         assert!(policy.is_allowed("api.example.com"));
         assert!(policy.is_allowed("static.cdn.com"));

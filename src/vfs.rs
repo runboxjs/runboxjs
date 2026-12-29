@@ -108,7 +108,7 @@ impl Vfs {
             ChangeKind::Created
         };
         let physical_size = bytes.len();
-        let total = self.new_total(key, meta.size)?;
+        let total = self.new_total(old, meta.size)?;
         insert(&mut self.root, key, bytes)?;
         self.record_metadata(key, meta, total);
         if compressed {
@@ -133,8 +133,8 @@ impl Vfs {
         Ok(())
     }
 
-    fn new_total(&self, key: &str, size: usize) -> Result<usize> {
-        let old = self.metadata.get(key).map_or(0, |m| m.size);
+    fn new_total(&self, previous: Option<&FileMetadata>, size: usize) -> Result<usize> {
+        let old = previous.map_or(0, |m| m.size);
         (self.stats.total_size - old)
             .checked_add(size)
             .ok_or_else(|| RunboxError::Vfs("file sizes overflow".into()))
@@ -190,9 +190,20 @@ impl Vfs {
         if !self.is_lazy(key) {
             remove(&mut self.root, key)?;
         }
-        self.forget(key);
+        if self.metadata.contains_key(key) {
+            self.forget(key);
+            self.notify(key, ChangeKind::Deleted);
+            return Ok(());
+        }
         let prefix = format!("{key}/");
-        while let Some((child, _)) = self.metadata.range(prefix.clone()..).next() {
+        while let Some((child, _)) = self
+            .metadata
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+        {
             if !child.starts_with(&prefix) {
                 break;
             }
@@ -335,7 +346,7 @@ impl Vfs {
         if self.exists(key) || self.validate_parents(key).is_err() {
             return;
         }
-        let Ok(total) = self.new_total(key, size) else {
+        let Ok(total) = self.new_total(self.metadata.get(key), size) else {
             return;
         };
         if let Some((parent, _)) = key.rsplit_once('/')
