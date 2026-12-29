@@ -83,10 +83,30 @@ pub struct PackageCacheEntry {
 
 /// Package cache manager for persistent caching across sessions.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(from = "SavedCache")]
 pub struct PackageCache {
+    #[serde(skip)]
+    by_age: std::collections::BTreeSet<(u64, String)>,
     entries: HashMap<String, PackageCacheEntry>,
     max_entries: usize,
     total_size: usize,
+}
+
+// Rebuild derived state, including totals from older versions that counted replacements twice.
+#[derive(Deserialize)]
+struct SavedCache {
+    entries: HashMap<String, PackageCacheEntry>,
+    max_entries: usize,
+}
+
+impl From<SavedCache> for PackageCache {
+    fn from(saved: SavedCache) -> Self {
+        let mut cache = Self::new(saved.max_entries);
+        for entry in saved.entries.into_values() {
+            cache.record(entry);
+        }
+        cache
+    }
 }
 
 impl PackageCache {
@@ -95,6 +115,7 @@ impl PackageCache {
             entries: HashMap::new(),
             max_entries,
             total_size: 0,
+            by_age: Default::default(),
         }
     }
 
@@ -109,19 +130,26 @@ impl PackageCache {
         if self.max_entries == 0 {
             return;
         }
-        if let Some(previous) = self.entries.remove(&key) {
-            self.total_size -= previous.size_bytes;
-        } else if self.entries.len() >= self.max_entries
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.cached_at)
-                .map(|(k, _)| k.clone())
-            && let Some(previous) = self.entries.remove(&oldest)
-        {
-            self.total_size -= previous.size_bytes;
+        let victim = if let Some(old) = self.entries.get(&key) {
+            Some((old.cached_at, key.clone()))
+        } else if self.entries.len() >= self.max_entries {
+            self.by_age.first().cloned()
+        } else {
+            None
+        };
+        let removed = victim
+            .as_ref()
+            .and_then(|(_, k)| self.entries.get(k))
+            .map_or(0, |old| old.size_bytes);
+        let Some(total) = (self.total_size - removed).checked_add(entry.size_bytes) else {
+            return;
+        };
+        if let Some(old) = victim {
+            self.by_age.remove(&old);
+            self.entries.remove(&old.1);
         }
-        self.total_size += entry.size_bytes;
+        self.total_size = total;
+        self.by_age.insert((entry.cached_at, key.clone()));
         self.entries.insert(key, entry);
     }
 
@@ -134,7 +162,8 @@ impl PackageCache {
     pub fn remove(&mut self, name: &str, version: &str) {
         let key = cache_key(name, version);
         if let Some(entry) = self.entries.remove(&key) {
-            self.total_size = self.total_size.saturating_sub(entry.size_bytes);
+            self.by_age.remove(&(entry.cached_at, key));
+            self.total_size -= entry.size_bytes;
         }
     }
 
@@ -150,6 +179,7 @@ impl PackageCache {
     /// Clear all cached entries.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.by_age.clear();
         self.total_size = 0;
     }
 

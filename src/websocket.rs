@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 /// WebSocket — canal de comunicación bidireccional para preview en tiempo real.
 ///
 /// Reemplaza el polling de postMessage con un protocolo WebSocket para:
@@ -5,8 +7,7 @@
 /// - Indicador de conexión (conectado/reconectando/offline)
 /// - Reconexión automática con backoff exponencial
 /// - Propagación de cambios a todos los viewers conectados
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
 // ── Connection State ────────────────────────────────────────────────────────
 
@@ -187,11 +188,11 @@ pub struct WsChannel {
     /// Viewers conectados (viewer_id → info).
     viewers: HashMap<String, ViewerInfo>,
     /// Cola de mensajes pendientes de envío (cuando hay desconexión).
-    pending_messages: Vec<WsMessage>,
+    pending_messages: VecDeque<WsMessage>,
     /// Tamaño máximo de la cola de mensajes pendientes.
     max_pending: usize,
     /// Historial de latencias (ms) para métricas.
-    latency_history: Vec<u64>,
+    latency_history: VecDeque<u64>,
     /// Número de intentos de reconexión actual.
     reconnect_attempt: u32,
     /// Timestamp del último mensaje recibido.
@@ -230,9 +231,9 @@ impl WsChannel {
             state: ConnectionState::Disconnected,
             backoff: BackoffConfig::default(),
             viewers: HashMap::new(),
-            pending_messages: Vec::new(),
+            pending_messages: VecDeque::new(),
             max_pending: 1000,
-            latency_history: Vec::new(),
+            latency_history: VecDeque::new(),
             reconnect_attempt: 0,
             last_message_at: 0,
             last_ping_at: 0,
@@ -304,9 +305,9 @@ impl WsChannel {
     pub fn send(&mut self, msg: WsMessage) {
         if self.pending_messages.len() >= self.max_pending {
             // Drop oldest messages when queue is full
-            self.pending_messages.remove(0);
+            self.pending_messages.pop_front();
         }
-        self.pending_messages.push(msg);
+        self.pending_messages.push_back(msg);
     }
 
     /// Broadcast: envía un cambio del VFS a todos los viewers.
@@ -325,7 +326,7 @@ impl WsChannel {
 
     /// Drain mensajes pendientes para enviar.
     pub fn drain_pending(&mut self) -> Vec<WsMessage> {
-        std::mem::take(&mut self.pending_messages)
+        self.pending_messages.drain(..).collect()
     }
 
     /// Procesa un mensaje recibido de un viewer.
@@ -345,9 +346,9 @@ impl WsChannel {
             }
             WsMessage::Pong { timestamp, .. } => {
                 let latency = now_ms.saturating_sub(*timestamp);
-                self.latency_history.push(latency);
+                self.latency_history.push_back(latency);
                 if self.latency_history.len() > 100 {
-                    self.latency_history.remove(0);
+                    self.latency_history.pop_front();
                 }
                 None
             }

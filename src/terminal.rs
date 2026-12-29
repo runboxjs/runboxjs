@@ -10,7 +10,7 @@ pub struct Terminal {
     input_buf: VecDeque<InputChunk>,
     pub size: TerminalSize,
     capacity: usize,
-    history: Vec<String>,
+    history: VecDeque<String>,
     max_history: usize,
     prompt: String,
 }
@@ -54,7 +54,7 @@ impl Terminal {
             input_buf: VecDeque::new(),
             size: TerminalSize::default(),
             capacity,
-            history: Vec::new(),
+            history: VecDeque::new(),
             max_history: 1000,
             prompt: "user@runbox".to_string(),
         }
@@ -68,23 +68,27 @@ impl Terminal {
     // ── Historial ─────────────────────────────────────────────────────────────
 
     pub fn add_history(&mut self, cmd: String) {
-        let cmd = cmd.trim();
-        if cmd.is_empty() {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
             return;
         }
-        if let Some(last) = self.history.last()
-            && last == cmd
+        if let Some(last) = self.history.back()
+            && last == trimmed
         {
             return; // evita duplicados consecutivos
         }
-        self.history.push(cmd.to_string());
+        self.history.push_back(if trimmed.len() == cmd.len() {
+            cmd
+        } else {
+            trimmed.to_owned()
+        });
         if self.history.len() > self.max_history {
-            self.history.remove(0);
+            self.history.pop_front();
         }
     }
 
     pub fn get_history(&self) -> Vec<String> {
-        self.history.clone()
+        self.history.iter().cloned().collect()
     }
 
     pub fn history_len(&self) -> usize {
@@ -94,7 +98,7 @@ impl Terminal {
     /// Búsqueda en historial (estilo Ctrl+R)
     pub fn search_history(&self, query: &str) -> Vec<String> {
         if query.is_empty() {
-            return self.history.clone();
+            return self.history.iter().cloned().collect();
         }
         self.history
             .iter()

@@ -73,3 +73,44 @@ fn compression_preserves_logical_size_and_plain_marker() {
     fs.write_compressed(".git/HEAD", vec![0; 4096]).unwrap();
     assert!(fs.peek_changes().is_empty());
 }
+
+#[test]
+fn diff_detects_deletion_even_when_count_is_unchanged() {
+    let mut fs = Vfs::new();
+    fs.write("/remove", vec![0]).unwrap();
+    fs.write("/edit", vec![1]).unwrap();
+    let previous = fs.snapshot();
+    fs.write("/edit", vec![2]).unwrap();
+    assert_eq!(fs.diff_snapshot(&previous).total_changes(), 1);
+    fs.write("/new", vec![3]).unwrap();
+    fs.remove("/remove").unwrap();
+    let diff = fs.diff_snapshot(&previous);
+    assert_eq!(diff.deleted, ["/remove"]);
+    assert_eq!(diff.added, ["/new"]);
+    assert_eq!(diff.modified, ["/edit"]);
+}
+#[test]
+fn bounded_queues_keep_newest_items_in_order() {
+    use runbox::{
+        terminal::Terminal,
+        websocket::{WsChannel, WsMessage},
+    };
+    let mut channel = WsChannel::new();
+    let mut terminal = Terminal::default();
+    for i in 0..2005 {
+        terminal.add_history(i.to_string());
+        channel.broadcast_vfs_change(&i.to_string(), "modified", None);
+    }
+    let cmds = terminal.get_history();
+    let messages = channel.drain_pending();
+    assert_eq!(cmds.len(), 1000);
+    assert_eq!(messages.len(), 1000);
+    for (i, msg) in messages.iter().enumerate() {
+        let WsMessage::VfsChange { path, .. } = msg else {
+            panic!("expected file change")
+        };
+        assert_eq!(path, &(1005 + i).to_string());
+        assert_eq!(path, &cmds[i]);
+    }
+    assert!(channel.drain_pending().is_empty());
+}

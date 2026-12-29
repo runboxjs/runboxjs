@@ -446,10 +446,13 @@ impl Vfs {
             }
         }
 
-        // Check deleted
-        for path in previous.keys() {
-            if !self.metadata.contains_key(path) {
-                deleted.push(path.clone());
+        // Every current key except additions was present in the previous snapshot.
+        // Only scan old keys when at least one of them has disappeared.
+        if previous.len() > self.metadata.len() - added.len() {
+            for path in previous.keys() {
+                if !self.metadata.contains_key(path) {
+                    deleted.push(path.clone());
+                }
             }
         }
 

@@ -49,7 +49,7 @@ impl RunboxInstance {
     pub fn exec(&mut self, line: &str) -> String {
         use crate::shell::{ListOp, expand_glob, parse_command_list};
 
-        let all_vfs_files = self.vfs.all_file_paths();
+        let mut all_vfs_files = None;
 
         let mut cmd_list = match parse_command_list(line, &self.state) {
             Ok(cl) => cl,
@@ -69,12 +69,16 @@ impl RunboxInstance {
             std::iter::once(&mut cmd_list.first).chain(cmd_list.rest.iter_mut().map(|(_, p)| p))
         {
             for cmd in pipeline.iter_mut() {
-                let mut new_args = Vec::new();
-                for arg in &cmd.args {
-                    if arg.contains('*') || arg.contains('?') {
-                        new_args.extend(expand_glob(arg, &all_vfs_files));
+                if !cmd.args.iter().any(|arg| arg.contains(['*', '?'])) {
+                    continue;
+                }
+                let files = all_vfs_files.get_or_insert_with(|| self.vfs.all_file_paths());
+                let mut new_args = Vec::with_capacity(cmd.args.len());
+                for arg in std::mem::take(&mut cmd.args) {
+                    if arg.contains(['*', '?']) {
+                        new_args.extend(expand_glob(&arg, files));
                     } else {
-                        new_args.push(arg.clone());
+                        new_args.push(arg);
                     }
                 }
                 cmd.args = new_args;

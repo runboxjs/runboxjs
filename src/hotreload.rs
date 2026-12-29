@@ -1,9 +1,10 @@
 use crate::vfs::{ChangeKind, FileChange};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 /// Hot Reload — detecta cambios en el VFS y decide la estrategia de recarga.
 /// Incluye detección de framework para HMR, CSS morphing con transiciones,
 /// preservación de estado, error overlay, y progreso de recarga.
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::VecDeque;
 
 // ── Estrategia de recarga ─────────────────────────────────────────────────────
 
@@ -690,7 +691,7 @@ pub struct HotReloader {
     /// Último progreso de recarga.
     pub last_progress: Option<ReloadProgress>,
     /// Historial de recargas (timestamps).
-    reload_history: Vec<u64>,
+    reload_history: VecDeque<u64>,
     /// Máximo de entradas en historial.
     max_history: usize,
 }
@@ -704,7 +705,7 @@ impl HotReloader {
             css_morph: CssMorphConfig::default(),
             last_error: None,
             last_progress: None,
-            reload_history: Vec::new(),
+            reload_history: VecDeque::new(),
             max_history: 100,
         }
     }
@@ -732,9 +733,9 @@ impl HotReloader {
             self.last_progress = Some(ReloadProgress::detecting());
             let action = decide_action(&batch);
             self.last_progress = Some(ReloadProgress::complete());
-            self.reload_history.push(now_ms);
+            self.reload_history.push_back(now_ms);
             if self.reload_history.len() > self.max_history {
-                self.reload_history.remove(0);
+                self.reload_history.pop_front();
             }
             self.last_error = None; // Clear error on successful reload
             Some(action)
