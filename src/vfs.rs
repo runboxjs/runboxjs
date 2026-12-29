@@ -311,10 +311,10 @@ impl Vfs {
         if let Some(meta) = self.metadata.get(path.as_ref()) {
             return meta.size;
         }
-        let prefix = format!("{path}/");
+        // In UTF-8 order '0' follows '/'. These bounds include only descendants,
+        // excluding siblings such as /src-old or /src0 without per-key prefix checks.
         self.metadata
-            .range(prefix.clone()..)
-            .take_while(|(key, _)| key.starts_with(&prefix))
+            .range(format!("{path}/")..format!("{path}0"))
             .map(|(_, meta)| meta.size)
             .sum()
     }
@@ -668,7 +668,13 @@ mod tests {
         vfs.write("/proj/b.ts", vec![0u8; 200]).unwrap();
         vfs.write("/other/c.ts", vec![0u8; 50]).unwrap();
 
-        assert_eq!(vfs.dir_size("/proj"), 300);
+        vfs.write("/proj-old/test", vec![0; 5]).unwrap();
+        vfs.write("/proj0/test", vec![0; 3]).unwrap();
+        vfs.write("/proj/á/測試", vec![0; 7]).unwrap();
+        assert_eq!(vfs.dir_size("/proj"), 307);
+        assert_eq!(vfs.dir_size("proj//"), 307);
+        assert_eq!(vfs.dir_size("/proj0"), 3);
+        assert_eq!(vfs.dir_size("/"), 365);
     }
 
     #[test]
